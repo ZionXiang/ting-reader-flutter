@@ -71,6 +71,14 @@ jobs:
           manifest = info.setdefault('UIApplicationSceneManifest', {})
           manifest['UIApplicationSupportsMultipleScenes'] = True
           confs = manifest.setdefault('UISceneConfigurations', {})
+          # 手机端窗口场景：Flutter 3.47 的构建没有自动写入，必须补齐，
+          # 否则只声明 CarPlay 场景会导致 App 启动黑屏。
+          confs.setdefault('UIWindowSceneSessionRoleApplication', [{
+              'UISceneClassName': 'UIWindowScene',
+              'UISceneConfigurationName': 'flutter',
+              'UISceneDelegateClassName': 'FlutterSceneDelegate',
+              'UISceneStoryboardFile': 'Main',
+          }])
           confs['CPTemplateApplicationSceneSessionRoleApplication'] = [{
               'UISceneClassName': 'CPTemplateApplicationScene',
               'UISceneConfigurationName': 'CarPlay',
@@ -78,7 +86,7 @@ jobs:
           }]
           with open(p, 'wb') as f:
               plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
-          print('CarPlay scene injected')
+          print('scene manifest:', list(confs))
           PY
           cat > CarPlay.entitlements <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
