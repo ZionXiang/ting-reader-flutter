@@ -1,0 +1,110 @@
+name: Build Ting Reader with CarPlay
+
+on:
+  workflow_dispatch:
+
+env:
+  FLUTTER_VERSION: "3.47.0"
+
+jobs:
+  build:
+    name: 听悦 + CarPlay 未签名 IPA
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - name: 拉取上游客户端源码
+        run: git clone --depth 1 https://github.com/dqsq2e2/ting-reader-flutter.git src
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: 给 AppDelegate.swift 补 CarPlay 场景委托
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('ios/Runner/AppDelegate.swift')
+          text = p.read_text()
+          if 'CarPlaySceneDelegate' in text:
+              print('already patched, skip')
+              raise SystemExit(0)
+          body = '''
+
+          // MARK: - CarPlay
+
+          final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+            private var interfaceController: CPInterfaceController?
+
+            func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
+                                          didConnect interfaceController: CPInterfaceController) {
+              self.interfaceController = interfaceController
+              interfaceController.setRootTemplate(CPNowPlayingTemplate.shared, animated: true, completion: nil)
+            }
+
+            func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
+                                          didDisconnect interfaceController: CPInterfaceController) {
+              self.interfaceController = nil
+            }
+          }
+          '''
+          p.write_text('import CarPlay\n' + text + body)
+          print('AppDelegate.swift patched')
+          PY
+
+      - name: 构建（--no-codesign）
+        working-directory: src
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+
+      - name: 写 CarPlay 场景 + 注入授权 + ad-hoc 签名
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          p = 'build/ios/iphoneos/Runner.app/Info.plist'
+          with open(p, 'rb') as f:
+              info = plistlib.load(f)
+          manifest = info.setdefault('UIApplicationSceneManifest', {})
+          manifest['UIApplicationSupportsMultipleScenes'] = True
+          confs = manifest.setdefault('UISceneConfigurations', {})
+          confs['CPTemplateApplicationSceneSessionRoleApplication'] = [{
+              'UISceneClassName': 'CPTemplateApplicationScene',
+              'UISceneConfigurationName': 'CarPlay',
+              'UISceneDelegateClassName': 'Runner.CarPlaySceneDelegate',
+          }]
+          with open(p, 'wb') as f:
+              plistlib.dump(info, f, fmt=plistlib.FMT_BINARY)
+          print('CarPlay scene injected')
+          PY
+          cat > CarPlay.entitlements <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.developer.carplay-audio</key>
+            <true/>
+          </dict>
+          </plist>
+          PLIST
+          for fw in build/ios/iphoneos/Runner.app/Frameworks/*; do
+            codesign -f -s - --timestamp=none "$fw"
+          done
+          codesign -f -s - --timestamp=none --entitlements CarPlay.entitlements build/ios/iphoneos/Runner.app
+          codesign -d --entitlements :- build/ios/iphoneos/Runner.app || true
+
+      - name: 打包 ipa
+        working-directory: src
+        run: |
+          mkdir -p dist/Payload
+          ditto build/ios/iphoneos/Runner.app dist/Payload/Runner.app
+          cd dist
+          ditto -c -k --sequesterRsrc --keepParent Payload TingReader-CarPlay.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TingReader-CarPlay
+          path: src/dist/*.ipa
